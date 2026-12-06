@@ -12,7 +12,6 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# CSS customizado para replicar exatamente os cards com borda lateral colorida e banners azuis
 st.markdown(
     """
     <style>
@@ -79,21 +78,27 @@ def carregar_municipios():
     return pd.read_csv("dados/municipios_goias.csv")
 
 
-@st.cache_data
 def listar_anos_disponiveis():
-    arquivos = sorted(glob.glob("dados/historico/clima_goias_*.csv.gz"))
-    anos = []
-    for arq in arquivos:
-        base = os.path.basename(arq)
-        ano_str = base.replace("clima_goias_", "").replace(".csv.gz", "")
+    anos = set()
+    for arq in glob.glob("dados/historico/clima_goias_*.csv.gz"):
+        ano_str = os.path.basename(arq).replace("clima_goias_", "").replace(".csv.gz", "")
         if ano_str.isdigit():
-            anos.append(int(ano_str))
+            anos.add(int(ano_str))
+    for arq in glob.glob("dados/historico/tmp/*_lote_*.csv.gz"):
+        ano_str = os.path.basename(arq).split("_lote_")[0]
+        if ano_str.isdigit():
+            anos.add(int(ano_str))
     return sorted(anos, reverse=True)
 
 
-@st.cache_data
+@st.cache_data(ttl=30)
 def carregar_ano(ano: int) -> pd.DataFrame:
-    df = pd.read_csv(f"dados/historico/clima_goias_{ano}.csv.gz")
+    arq_completo = f"dados/historico/clima_goias_{ano}.csv.gz"
+    if os.path.exists(arq_completo):
+        df = pd.read_csv(arq_completo)
+    else:
+        lotes = sorted(glob.glob(f"dados/historico/tmp/{ano}_lote_*.csv.gz"))
+        df = pd.concat([pd.read_csv(l) for l in lotes], ignore_index=True)
     df["data"] = pd.to_datetime(df["time"])
     df["mes"] = df["data"].dt.month
     return df
@@ -119,31 +124,27 @@ def buscar_previsao_7dias(lat: float, lon: float) -> pd.DataFrame:
 municipios = carregar_municipios()
 anos_disponiveis = listar_anos_disponiveis()
 
-# Sidebar para escolha de cidade e ano (padrão: Goiânia ou Aparecida de Goiânia e ano mais recente)
-st.sidebar.header("Filtros — Goiás (246 municípios)")
-lista_nomes = municipios["nome"].tolist()
-idx_padrao = lista_nomes.index("Goiânia") if "Goiânia" in lista_nomes else 0
-cidade_sel = st.sidebar.selectbox("Município", lista_nomes, index=idx_padrao)
-info_cidade = municipios[municipios["nome"] == cidade_sel].iloc[0]
-
 if not anos_disponiveis:
-    st.warning("Nenhum arquivo anual encontrado em `dados/historico/`. Rode `python scripts/02_baixar_historico.py` primeiro.")
+    st.warning("Nenhum dado encontrado em `dados/historico/`. Rode `python scripts/02_baixar_historico.py` primeiro.")
     st.stop()
 
+st.sidebar.header("Filtros — Goiás (246 municípios)")
 ano_sel = st.sidebar.selectbox("Ano", anos_disponiveis, index=0)
 
 df_ano = carregar_ano(ano_sel)
+cidades_no_ano = sorted(df_ano["nome_municipio"].unique())
+idx_padrao = cidades_no_ano.index("Goiânia") if "Goiânia" in cidades_no_ano else 0
+cidade_sel = st.sidebar.selectbox("Município", cidades_no_ano, index=idx_padrao)
+
+if len(cidades_no_ano) < len(municipios):
+    st.sidebar.info(f"Ano {ano_sel} em coleta ({len(cidades_no_ano)}/{len(municipios)} municípios disponíveis).")
+
+info_cidade = municipios[municipios["nome"] == cidade_sel].iloc[0]
 df_cid = df_ano[df_ano["codigo_ibge"] == info_cidade["codigo_ibge"]].sort_values("data").copy()
 
-# Cabeçalho principal
 st.title(f"📊 Painel Climático: {cidade_sel} ({ano_sel})")
 st.caption("Monitoramento meteorológico consolidado a partir da base histórica e reanálise **ERA5-Seamless / Open-Meteo**.")
 
-if df_cid.empty:
-    st.error("Sem dados para este município neste ano.")
-    st.stop()
-
-# Cálculos dos 4 cards KPI
 row_max = df_cid.loc[df_cid["temperature_2m_max"].idxmax()]
 row_min = df_cid.loc[df_cid["temperature_2m_min"].idxmin()]
 chuva_total = df_cid["precipitation_sum"].sum()
@@ -197,7 +198,6 @@ with c4:
 
 st.divider()
 
-# Abas de gráficos e previsão 7 dias
 tab1, tab2, tab3, tab4 = st.tabs([
     "📈 Temperaturas",
     "🌧️ Precipitação Diária",
@@ -220,13 +220,13 @@ with tab1:
         name="Mínima (°C)", line=dict(color="#3b82f6", width=2)
     ))
     fig_temp.update_layout(
-        title=f"Variação Térmica Diária ({ano_sel})",
+        title=dict(text=f"Variação Térmica Diária ({ano_sel})", y=0.96),
         template="plotly_dark",
         paper_bgcolor="#0e1117",
         plot_bgcolor="#0e1117",
-        height=380,
-        margin=dict(l=10, r=10, t=40, b=10),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02),
+        height=400,
+        margin=dict(l=10, r=10, t=75, b=10),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
     )
     st.plotly_chart(fig_temp, use_container_width=True)
 
@@ -242,7 +242,7 @@ with tab2:
         paper_bgcolor="#0e1117",
         plot_bgcolor="#0e1117",
         height=380,
-        margin=dict(l=10, r=10, t=40, b=10),
+        margin=dict(l=10, r=10, t=55, b=10),
     )
     st.plotly_chart(fig_chuva, use_container_width=True)
 
@@ -257,8 +257,8 @@ with tab3:
         template="plotly_dark",
         paper_bgcolor="#0e1117",
         plot_bgcolor="#0e1117",
-        height=340,
-        margin=dict(l=10, r=10, t=40, b=10),
+        height=350,
+        margin=dict(l=10, r=10, t=55, b=10),
     )
     st.plotly_chart(fig_vr, use_container_width=True)
 
@@ -272,7 +272,6 @@ with tab4:
 
 st.divider()
 
-# Seção Mês a Mês com Dia a Dia (idêntica ao modelo do print)
 meses_presentes = sorted(df_cid["mes"].unique())
 mes_sel = st.selectbox(
     "Escolha o mês para visualizar os dias:",

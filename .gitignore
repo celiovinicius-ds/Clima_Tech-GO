@@ -1,0 +1,7 @@
+venv/
+.venv/
+__pycache__/
+*.pyc
+dados/historico/tmp/
+.DS_Store
+Thumbs.db

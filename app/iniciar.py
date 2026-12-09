@@ -88,20 +88,45 @@ def listar_anos_disponiveis():
         ano_str = os.path.basename(arq).split("_lote_")[0]
         if ano_str.isdigit():
             anos.add(int(ano_str))
+    for arq in glob.glob("dados/historico/tmp/*_chunk_*.csv.gz"):
+        ano_str = os.path.basename(arq).split("_chunk_")[0]
+        if ano_str.isdigit():
+            anos.add(int(ano_str))
     return sorted(anos, reverse=True)
 
 
-@st.cache_data(ttl=30)
+@st.cache_data(ttl=300)
 def carregar_ano(ano: int) -> pd.DataFrame:
     arq_completo = f"dados/historico/clima_goias_{ano}.csv.gz"
     if os.path.exists(arq_completo):
         df = pd.read_csv(arq_completo)
     else:
-        lotes = sorted(glob.glob(f"dados/historico/tmp/{ano}_lote_*.csv.gz"))
+        lotes = sorted(
+            glob.glob(f"dados/historico/tmp/{ano}_lote_*.csv.gz")
+            + glob.glob(f"dados/historico/tmp/{ano}_chunk_*.csv.gz")
+        )
         df = pd.concat([pd.read_csv(l) for l in lotes], ignore_index=True)
-    df["data"] = pd.to_datetime(df["time"])
+
+    if "time" in df.columns and "data" not in df.columns:
+        df["data"] = pd.to_datetime(df["time"])
+    else:
+        df["data"] = pd.to_datetime(df["data"])
+
+    if "municipio" in df.columns and "nome_municipio" not in df.columns:
+        df["nome_municipio"] = df["municipio"]
+    elif "nome" in df.columns and "nome_municipio" not in df.columns:
+        df["nome_municipio"] = df["nome"]
+
     df["mes"] = df["data"].dt.month
     return df
+
+
+@st.cache_data(ttl=300)
+def carregar_previsao_local():
+    caminho = "dados/previsao_7dias.csv"
+    if not os.path.exists(caminho):
+        return None
+    return pd.read_csv(caminho)
 
 
 @st.cache_data(ttl=3600)
@@ -263,12 +288,30 @@ with tab3:
     st.plotly_chart(fig_vr, use_container_width=True)
 
 with tab4:
-    try:
-        df_prev = buscar_previsao_7dias(float(info_cidade["latitude"]), float(info_cidade["longitude"]))
-        df_prev.columns = ["Data", "Máx (°C)", "Mín (°C)", "Chuva (mm)", "Chance Chuva (%)", "Vento Máx (km/h)"]
-        st.dataframe(df_prev, use_container_width=True, hide_index=True)
-    except Exception as erro:
-        st.error(f"Não foi possível carregar a previsão ao vivo: {erro}")
+    df_prev_local = carregar_previsao_local()
+    if df_prev_local is not None:
+        df_prev_cid = df_prev_local[df_prev_local["codigo_ibge"] == info_cidade["codigo_ibge"]].copy()
+        if not df_prev_cid.empty:
+            atualizado_em = df_prev_cid["atualizado_em"].iloc[0] if "atualizado_em" in df_prev_cid.columns else ""
+            df_prev_cid = df_prev_cid.sort_values("data")
+            df_prev_cid["data"] = pd.to_datetime(df_prev_cid["data"]).dt.strftime("%d/%m/%Y")
+            tabela_prev = df_prev_cid[[
+                "data", "temperature_2m_max", "temperature_2m_min",
+                "precipitation_sum", "precipitation_probability_max", "wind_speed_10m_max"
+            ]].copy()
+            tabela_prev.columns = ["Data", "Máx (°C)", "Mín (°C)", "Chuva (mm)", "Chance Chuva (%)", "Vento Máx (km/h)"]
+            if atualizado_em:
+                st.caption(f"🤖 Previsão atualizada automaticamente pelo robô em: **{atualizado_em}** (horário de Brasília)")
+            st.dataframe(tabela_prev, use_container_width=True, hide_index=True)
+        else:
+            st.info("Previsão não encontrada para este município no arquivo local.")
+    else:
+        try:
+            df_prev = buscar_previsao_7dias(float(info_cidade["latitude"]), float(info_cidade["longitude"]))
+            df_prev.columns = ["Data", "Máx (°C)", "Mín (°C)", "Chuva (mm)", "Chance Chuva (%)", "Vento Máx (km/h)"]
+            st.dataframe(df_prev, use_container_width=True, hide_index=True)
+        except Exception as erro:
+            st.error(f"Não foi possível carregar a previsão ao vivo: {erro}")
 
 st.divider()
 

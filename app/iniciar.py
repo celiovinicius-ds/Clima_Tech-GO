@@ -288,6 +288,13 @@ with tab3:
     st.plotly_chart(fig_vr, use_container_width=True)
 
 with tab4:
+    config_prev = {
+        "Máx (°C)": st.column_config.NumberColumn(format="%.1f"),
+        "Mín (°C)": st.column_config.NumberColumn(format="%.1f"),
+        "Chuva (mm)": st.column_config.NumberColumn(format="%.1f"),
+        "Chance Chuva (%)": st.column_config.NumberColumn(format="%.0f%%"),
+        "Vento Máx (km/h)": st.column_config.NumberColumn(format="%.1f"),
+    }
     df_prev_local = carregar_previsao_local()
     if df_prev_local is not None:
         df_prev_cid = df_prev_local[df_prev_local["codigo_ibge"] == info_cidade["codigo_ibge"]].copy()
@@ -302,14 +309,14 @@ with tab4:
             tabela_prev.columns = ["Data", "Máx (°C)", "Mín (°C)", "Chuva (mm)", "Chance Chuva (%)", "Vento Máx (km/h)"]
             if atualizado_em:
                 st.caption(f"🤖 Previsão atualizada automaticamente pelo robô em: **{atualizado_em}** (horário de Brasília)")
-            st.dataframe(tabela_prev, use_container_width=True, hide_index=True)
+            st.dataframe(tabela_prev, use_container_width=True, hide_index=True, column_config=config_prev)
         else:
             st.info("Previsão não encontrada para este município no arquivo local.")
     else:
         try:
             df_prev = buscar_previsao_7dias(float(info_cidade["latitude"]), float(info_cidade["longitude"]))
             df_prev.columns = ["Data", "Máx (°C)", "Mín (°C)", "Chuva (mm)", "Chance Chuva (%)", "Vento Máx (km/h)"]
-            st.dataframe(df_prev, use_container_width=True, hide_index=True)
+            st.dataframe(df_prev, use_container_width=True, hide_index=True, column_config=config_prev)
         except Exception as erro:
             st.error(f"Não foi possível carregar a previsão ao vivo: {erro}")
 
@@ -341,9 +348,16 @@ st.markdown(
 
 tabela = df_mes[[
     "data", "temperature_2m_max", "temperature_2m_min",
-    "temperature_2m_mean", "precipitation_sum", "wind_speed_10m_max"
+    "precipitation_sum", "temperature_2m_mean", "wind_speed_10m_max"
 ]].copy()
 tabela["data"] = tabela["data"].dt.strftime("%d/%m/%Y")
-tabela.columns = ["Data", "Temp. Máx (°C)", "Temp. Mín (°C)", "Temp. Média (°C)", "Chuva (mm)", "Vento Máx (km/h)"]
+tabela.columns = ["Data", "Temp. Máx (°C)", "Temp. Mín (°C)", "Chuva (mm)", "Temp. Média (°C)", "Vento Máx (km/h)"]
 
-st.dataframe(tabela, use_container_width=True, hide_index=True)
+config_mes = {
+    "Temp. Máx (°C)": st.column_config.NumberColumn(format="%.1f"),
+    "Temp. Mín (°C)": st.column_config.NumberColumn(format="%.1f"),
+    "Chuva (mm)": st.column_config.NumberColumn(format="%.1f"),
+    "Temp. Média (°C)": st.column_config.NumberColumn(format="%.1f"),
+    "Vento Máx (km/h)": st.column_config.NumberColumn(format="%.1f"),
+}
+st.dataframe(tabela, use_container_width=True, hide_index=True, column_config=config_mes)

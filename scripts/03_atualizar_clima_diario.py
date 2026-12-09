@@ -68,6 +68,26 @@ def formatar_valor(val):
     return f"{float(val):.2f}"
 
 
+def requisitar_json(url, params, tentativas=4, timeout=45):
+    for tentativa in range(1, tentativas + 1):
+        try:
+            resp = requests.get(url, params=params, timeout=timeout)
+            if resp.status_code == 429:
+                espera = 15 * tentativa
+                print(f"    [429] Limite momentâneo. Aguardando {espera}s...", flush=True)
+                time.sleep(espera)
+                continue
+            resp.raise_for_status()
+            dados = resp.json()
+            return [dados] if isinstance(dados, dict) else dados
+        except requests.exceptions.RequestException as erro:
+            if tentativa == tentativas:
+                raise
+            espera = 5 * tentativa
+            print(f"    [Tentativa {tentativa}/{tentativas}] Oscilação de rede ({erro}). Tentando de novo em {espera}s...", flush=True)
+            time.sleep(espera)
+
+
 def buscar_forecast_e_passado_recente(municipios, hoje):
     """Baixa 7 dias de previsão + últimos 7 dias para preencher lacunas provisórias."""
     fuso_br = timezone(timedelta(hours=-3))
@@ -87,11 +107,7 @@ def buscar_forecast_e_passado_recente(municipios, hoje):
             "forecast_days": 7,
             "timezone": "America/Sao_Paulo",
         }
-        resp = requests.get(URL_FORECAST, params=params, timeout=45)
-        resp.raise_for_status()
-        dados_lote = resp.json()
-        if isinstance(dados_lote, dict):
-            dados_lote = [dados_lote]
+        dados_lote = requisitar_json(URL_FORECAST, params)
 
         for mun, item in zip(lote, dados_lote):
             daily = item["daily"]
@@ -100,7 +116,6 @@ def buscar_forecast_e_passado_recente(municipios, hoje):
             for idx, data_str in enumerate(datas):
                 data_obj = date.fromisoformat(data_str)
 
-                # De hoje em diante -> vai para a aba Previsão 7 Dias
                 if data_obj >= hoje:
                     linhas_previsao.append([
                         mun["codigo_ibge"],
@@ -114,13 +129,12 @@ def buscar_forecast_e_passado_recente(municipios, hoje):
                         agora_br,
                     ])
 
-                # Até hoje -> serve como preenchimento provisório do histórico
                 if data_obj <= hoje:
                     valores = [formatar_valor(daily[v][idx]) for v in VARIAVEIS_HISTORICO]
                     if valores[0] != "":
                         provisorio[(mun["codigo_ibge"], data_str)] = valores
 
-        time.sleep(1)
+        time.sleep(1.5)
 
     with open(ARQUIVO_PREVISAO, mode="w", encoding="utf-8", newline="") as f:
         escritor = csv.writer(f)
@@ -147,23 +161,18 @@ def buscar_oficial_recente(municipios, inicio_janela, fim_oficial):
             "models": "era5_seamless",
             "timezone": "America/Sao_Paulo",
         }
-        resp = requests.get(URL_ARCHIVE, params=params, timeout=45)
-        resp.raise_for_status()
-        dados_lote = resp.json()
-        if isinstance(dados_lote, dict):
-            dados_lote = [dados_lote]
+        dados_lote = requisitar_json(URL_ARCHIVE, params)
 
         for mun, item in zip(lote, dados_lote):
             daily = item["daily"]
             datas = daily["time"]
 
             for idx, data_str in enumerate(datas):
-                # Só considera oficial se a temperatura máxima não estiver vazia (null)
                 if daily["temperature_2m_max"][idx] is not None:
                     valores = [formatar_valor(daily[v][idx]) for v in VARIAVEIS_HISTORICO]
                     oficial[(mun["codigo_ibge"], data_str)] = valores
 
-        time.sleep(1)
+        time.sleep(1.5)
 
     return oficial
 
@@ -180,12 +189,10 @@ def atualizar_arquivo_ano(ano, municipios_map, provisorio, oficial):
                 if len(linha) >= 13:
                     registros[(linha[0], linha[2])] = linha[3:13]
 
-    # 1) Preenche lacunas recentes com dados provisórios (se ainda não houver oficial)
     for (cod, data_str), valores in provisorio.items():
         if data_str.startswith(f"{ano}-") and (cod, data_str) not in oficial:
             registros[(cod, data_str)] = valores
 
-    # 2) Sobrescreve com os dados oficiais do ERA5 assim que estiverem disponíveis
     for (cod, data_str), valores in oficial.items():
         if data_str.startswith(f"{ano}-"):
             registros[(cod, data_str)] = valores

@@ -19,6 +19,44 @@ st.markdown(
         background-color: #0e1117;
         color: #f8fafc;
     }
+    .now-card {
+        background: linear-gradient(135deg, #132238 0%, #161b22 100%);
+        border: 1px solid #284264;
+        border-radius: 12px;
+        padding: 16px 20px;
+        margin: 10px 0 18px 0;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+    }
+    .now-main {
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+    }
+    .now-temp {
+        font-size: 2.3rem;
+        font-weight: 800;
+        color: #f8fafc;
+        line-height: 1;
+    }
+    .now-cond {
+        font-size: 1.05rem;
+        color: #93c5fd;
+        font-weight: 600;
+    }
+    .now-meta {
+        font-size: 0.88rem;
+        color: #cbd5e1;
+        line-height: 1.5;
+    }
+    .now-source {
+        font-size: 0.74rem;
+        color: #94a3b8;
+        margin-top: 2px;
+    }
     .kpi-card {
         background-color: #161b22;
         border: 1px solid #262c36;
@@ -72,6 +110,34 @@ MESES_PT = {
     9: "Setembro", 10: "Outubro", 11: "Novembro", 12: "Dezembro",
 }
 
+MAPA_WMO = {
+    0: "☀️ Céu limpo",
+    1: "🌤️ Poucas nuvens",
+    2: "⛅ Parcialmente nublado",
+    3: "☁️ Nublado",
+    45: "🌫️ Neblina",
+    48: "🌫️ Neblina intensa",
+    51: "🌦️ Garoa leve",
+    53: "🌦️ Garoa moderada",
+    55: "🌧️ Garoa forte",
+    61: "🌧️ Chuva leve",
+    63: "🌧️ Chuva moderada",
+    65: "🌧️ Chuva forte",
+    80: "🌦️ Pancadas leves",
+    81: "🌧️ Pancadas moderadas",
+    82: "⛈️ Pancadas fortes",
+    95: "⛈️ Trovoada",
+    96: "⛈️ Trovoada com granizo",
+    99: "⛈️ Temporal com granizo",
+}
+
+
+def descrever_wmo(codigo) -> str:
+    try:
+        return MAPA_WMO.get(int(codigo), "🌤️ Tempo variável")
+    except (TypeError, ValueError):
+        return "🌤️ Tempo variável"
+
 
 @st.cache_data
 def carregar_municipios():
@@ -122,11 +188,88 @@ def carregar_ano(ano: int) -> pd.DataFrame:
 
 
 @st.cache_data(ttl=300)
+def carregar_clima_atual_local():
+    caminho = "dados/clima_atual.csv"
+    if not os.path.exists(caminho):
+        return None
+    return pd.read_csv(caminho)
+
+
+@st.cache_data(ttl=300)
 def carregar_previsao_local():
     caminho = "dados/previsao_7dias.csv"
     if not os.path.exists(caminho):
         return None
     return pd.read_csv(caminho)
+
+
+@st.cache_data(ttl=600)
+def buscar_clima_atual_ao_vivo(lat: float, lon: float):
+    url = "https://api.open-meteo.com/v1/forecast"
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "current": "temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,weather_code,wind_speed_10m",
+        "hourly": "precipitation_probability",
+        "forecast_hours": 1,
+        "daily": "temperature_2m_max,temperature_2m_min",
+        "forecast_days": 1,
+        "timezone": "America/Sao_Paulo",
+    }
+    r = requests.get(url, params=params, timeout=10)
+    r.raise_for_status()
+    dados = r.json()
+    cur = dados["current"]
+    prob = dados.get("hourly", {}).get("precipitation_probability", [None])[0]
+    daily = dados.get("daily", {})
+    t_max = daily.get("temperature_2m_max", [None])[0]
+    t_min = daily.get("temperature_2m_min", [None])[0]
+    return {
+        "temp": cur.get("temperature_2m"),
+        "sensacao": cur.get("apparent_temperature"),
+        "t_max": t_max,
+        "t_min": t_min,
+        "umidade": cur.get("relative_humidity_2m"),
+        "chuva": cur.get("precipitation"),
+        "prob": prob,
+        "wmo": cur.get("weather_code"),
+        "vento": cur.get("wind_speed_10m"),
+        "origem": "ao vivo (Open-Meteo)",
+    }
+
+
+def obter_tempo_agora(info_cidade):
+    try:
+        return buscar_clima_atual_ao_vivo(float(info_cidade["latitude"]), float(info_cidade["longitude"]))
+    except Exception:
+        df_local = carregar_clima_atual_local()
+        if df_local is None:
+            return None
+        linhas = df_local[df_local["codigo_ibge"] == info_cidade["codigo_ibge"]]
+        if linhas.empty:
+            return None
+        row = linhas.iloc[0]
+
+        t_max, t_min = None, None
+        df_prev = carregar_previsao_local()
+        if df_prev is not None:
+            p_cid = df_prev[df_prev["codigo_ibge"] == info_cidade["codigo_ibge"]].sort_values("data")
+            if not p_cid.empty:
+                t_max = p_cid.iloc[0].get("temperature_2m_max")
+                t_min = p_cid.iloc[0].get("temperature_2m_min")
+
+        return {
+            "temp": row.get("temperature_2m"),
+            "sensacao": row.get("apparent_temperature"),
+            "t_max": t_max,
+            "t_min": t_min,
+            "umidade": row.get("relative_humidity_2m"),
+            "chuva": row.get("precipitation"),
+            "prob": row.get("precipitation_probability"),
+            "wmo": row.get("weather_code"),
+            "vento": row.get("wind_speed_10m"),
+            "origem": f"atualizado pelo robô em {row.get('atualizado_em', '')}",
+        }
 
 
 @st.cache_data(ttl=3600)
@@ -167,7 +310,6 @@ if len(cidades_no_ano) < len(municipios):
 info_cidade = municipios[municipios["nome"] == cidade_sel].iloc[0]
 df_cid = df_ano[df_ano["codigo_ibge"] == info_cidade["codigo_ibge"]].sort_values("data").copy()
 
-# Seleciona automaticamente a fonte de chuva com maior acumulado anual (INPE/MERGE vs Open-Meteo)
 chuva_merge_ano = df_cid["precipitation_sum"].sum()
 tem_om = "rain_sum" in df_cid.columns and df_cid["rain_sum"].notna().any()
 chuva_om_ano = df_cid["rain_sum"].sum() if tem_om else None
@@ -189,6 +331,33 @@ st.caption(
     "Monitoramento meteorológico consolidado: temperatura, vento e radiação via **ERA5-Seamless (Open-Meteo)** "
     "e precipitação usando a fonte de maior acumulado anual (**CPTEC/INPE MERGE** ou **Open-Meteo**)."
 )
+
+# Card Tempo Agora (ao vivo com fallback automático para o robô)
+agora = obter_tempo_agora(info_cidade)
+if agora and pd.notna(agora.get("temp")):
+    prob_txt = f" · 🌧️ Chance chuva: <strong>{float(agora['prob']):.0f}%</strong>" if pd.notna(agora.get("prob")) else ""
+    max_min_txt = ""
+    if pd.notna(agora.get("t_max")) and pd.notna(agora.get("t_min")):
+        max_min_txt = f" · ↑ <strong>{float(agora['t_max']):.1f} °C</strong> / ↓ <strong>{float(agora['t_min']):.1f} °C</strong>"
+    st.markdown(
+        f"""
+        <div class="now-card">
+          <div>
+            <div class="now-main">
+              <span class="now-temp">{float(agora['temp']):.1f} °C</span>
+              <span class="now-cond">{descrever_wmo(agora.get('wmo'))}</span>
+            </div>
+            <div class="now-source">Tempo agora em {cidade_sel} · {agora['origem']}</div>
+          </div>
+          <div class="now-meta">
+            🌡️ Sensação: <strong>{float(agora['sensacao']):.1f} °C</strong>{max_min_txt} ·
+            💧 Umidade: <strong>{float(agora['umidade']):.0f}%</strong> ·
+            💨 Vento: <strong>{float(agora['vento']):.1f} km/h</strong>{prob_txt}
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 row_max = df_cid.loc[df_cid["temperature_2m_max"].idxmax()]
 row_min = df_cid.loc[df_cid["temperature_2m_min"].idxmin()]

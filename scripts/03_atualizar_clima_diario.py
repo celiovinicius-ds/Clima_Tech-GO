@@ -4,7 +4,9 @@ import os
 import time
 from datetime import date, datetime, timedelta, timezone
 
+import numpy as np
 import requests
+import xarray as xr
 
 # --- CONFIGURAÇÕES ---
 ARQUIVO_MUNICIPIOS = "dados/municipios_goias.csv"
@@ -51,8 +53,8 @@ def carregar_municipios():
             municipios.append({
                 "codigo_ibge": linha["codigo_ibge"],
                 "nome": linha["nome"],
-                "latitude": linha["latitude"],
-                "longitude": linha["longitude"],
+                "latitude": float(linha["latitude"]),
+                "longitude": float(linha["longitude"]),
             })
     return municipios
 
@@ -74,7 +76,7 @@ def requisitar_json(url, params, tentativas=4, timeout=45):
             resp = requests.get(url, params=params, timeout=timeout)
             if resp.status_code == 429:
                 espera = 15 * tentativa
-                print(f"    [429] Limite momentâneo. Aguardando {espera}s...", flush=True)
+                print(f"    [429] Aguardando {espera}s...", flush=True)
                 time.sleep(espera)
                 continue
             resp.raise_for_status()
@@ -84,24 +86,23 @@ def requisitar_json(url, params, tentativas=4, timeout=45):
             if tentativa == tentativas:
                 raise
             espera = 5 * tentativa
-            print(f"    [Tentativa {tentativa}/{tentativas}] Oscilação de rede ({erro}). Tentando de novo em {espera}s...", flush=True)
+            print(f"    [Tentativa {tentativa}/{tentativas}] Oscilação ({erro}). Retentando em {espera}s...", flush=True)
             time.sleep(espera)
 
 
 def buscar_forecast_e_passado_recente(municipios, hoje):
-    """Baixa 7 dias de previsão + últimos 7 dias para preencher lacunas provisórias."""
     fuso_br = timezone(timedelta(hours=-3))
     agora_br = datetime.now(fuso_br).strftime("%d/%m/%Y %H:%M")
 
     linhas_previsao = []
-    provisorio = {}  # {(codigo_ibge, data): [10 valores]}
+    provisorio = {}
 
     lotes = list(dividir_em_lotes(municipios, CHUNK_SIZE))
     for i, lote in enumerate(lotes, start=1):
         print(f"  [Forecast] Lote {i}/{len(lotes)}...", flush=True)
         params = {
-            "latitude": ",".join(m["latitude"] for m in lote),
-            "longitude": ",".join(m["longitude"] for m in lote),
+            "latitude": ",".join(str(m["latitude"]) for m in lote),
+            "longitude": ",".join(str(m["longitude"]) for m in lote),
             "daily": ",".join(VARIAVEIS_FORECAST),
             "past_days": 7,
             "forecast_days": 7,
@@ -146,15 +147,14 @@ def buscar_forecast_e_passado_recente(municipios, hoje):
 
 
 def buscar_oficial_recente(municipios, inicio_janela, fim_oficial):
-    """Consulta os últimos dias na API histórica oficial (era5_seamless)."""
-    oficial = {}  # {(codigo_ibge, data): [10 valores]}
+    oficial = {}
     lotes = list(dividir_em_lotes(municipios, CHUNK_SIZE))
 
     for i, lote in enumerate(lotes, start=1):
         print(f"  [Oficial ERA5] Lote {i}/{len(lotes)}...", flush=True)
         params = {
-            "latitude": ",".join(m["latitude"] for m in lote),
-            "longitude": ",".join(m["longitude"] for m in lote),
+            "latitude": ",".join(str(m["latitude"]) for m in lote),
+            "longitude": ",".join(str(m["longitude"]) for m in lote),
             "start_date": inicio_janela.strftime("%Y-%m-%d"),
             "end_date": fim_oficial.strftime("%Y-%m-%d"),
             "daily": ",".join(VARIAVEIS_HISTORICO),
@@ -166,7 +166,6 @@ def buscar_oficial_recente(municipios, inicio_janela, fim_oficial):
         for mun, item in zip(lote, dados_lote):
             daily = item["daily"]
             datas = daily["time"]
-
             for idx, data_str in enumerate(datas):
                 if daily["temperature_2m_max"][idx] is not None:
                     valores = [formatar_valor(daily[v][idx]) for v in VARIAVEIS_HISTORICO]
@@ -177,25 +176,85 @@ def buscar_oficial_recente(municipios, inicio_janela, fim_oficial):
     return oficial
 
 
-def atualizar_arquivo_ano(ano, municipios_map, provisorio, oficial):
+def buscar_merge_recente(municipios, inicio_janela, hoje):
+    """Baixa a chuva diária oficial do MERGE (CPTEC/INPE) dos últimos dias."""
+    chuva_merge = {}
+    codigos = [m["codigo_ibge"] for m in municipios]
+    lats = np.array([m["latitude"] for m in municipios], dtype=float)
+    lons_orig = np.array([m["longitude"] for m in municipios], dtype=float)
+
+    lats_da = xr.DataArray(lats, dims="cidade")
+    dias_ok = 0
+
+    d = inicio_janela
+    while d <= hoje:
+        nome_arq = f"MERGE_CPTEC_{d.strftime('%Y%m%d')}.grib2"
+        url = f"https://ftp.cptec.inpe.br/modelos/tempo/MERGE/GPM/DAILY/{d.year}/{d.month:02d}/{nome_arq}"
+        caminho_tmp = f"/tmp/{nome_arq}"
+        try:
+            r = requests.get(url, timeout=25)
+            if r.status_code == 200:
+                with open(caminho_tmp, "wb") as f:
+                    f.write(r.content)
+
+                ds = xr.open_dataset(caminho_tmp, engine="cfgrib", backend_kwargs={"indexpath": ""})
+                var_nome = list(ds.data_vars)[0]
+                lons_busca = lons_orig + 360.0 if float(ds.longitude.max()) > 180 else lons_orig
+                lons_da = xr.DataArray(lons_busca, dims="cidade")
+
+                vals = ds[var_nome].sel(latitude=lats_da, longitude=lons_da, method="nearest").values
+                ds.close()
+                os.remove(caminho_tmp)
+
+                data_str = d.strftime("%Y-%m-%d")
+                for cod, val in zip(codigos, vals):
+                    v = 0.0 if (np.isnan(val) or val < 0) else float(val)
+                    chuva_merge[(cod, data_str)] = f"{v:.2f}"
+                dias_ok += 1
+        except Exception as e:
+            if os.path.exists(caminho_tmp):
+                os.remove(caminho_tmp)
+            print(f"  [MERGE] {d} indisponível ({e})", flush=True)
+        d += timedelta(days=1)
+
+    print(f"[MERGE/INPE] {dias_ok} dias recentes obtidos com sucesso.", flush=True)
+    return chuva_merge
+
+
+def atualizar_arquivo_ano(ano, municipios_map, provisorio, oficial, chuva_merge):
     caminho = os.path.join(PASTA_HISTORICO, f"clima_goias_{ano}.csv.gz")
-    registros = {}  # {(codigo_ibge, data): [10 valores]}
+    registros = {}
+    idx_chuva = VARIAVEIS_HISTORICO.index("precipitation_sum")
 
     if os.path.exists(caminho):
         with gzip.open(caminho, mode="rt", encoding="utf-8", newline="") as gz:
-            leitor = csv.reader(gz)
-            next(leitor, None)
-            for linha in leitor:
-                if len(linha) >= 13:
-                    registros[(linha[0], linha[2])] = linha[3:13]
+            leitor = csv.DictReader(gz)
+            for row in leitor:
+                cod = row["codigo_ibge"]
+                data_str = (row.get("data") or row.get("time") or "")[:10]
+                valores = [row.get(v, "") for v in VARIAVEIS_HISTORICO]
+                registros[(cod, data_str)] = valores
 
+    # 1) Guarda chuva antiga caso o dia já estivesse calibrado com MERGE
+    chuva_anterior = {k: v[idx_chuva] for k, v in registros.items()}
+
+    # 2) Preenche lacunas recentes com provisório
     for (cod, data_str), valores in provisorio.items():
         if data_str.startswith(f"{ano}-") and (cod, data_str) not in oficial:
-            registros[(cod, data_str)] = valores
+            registros[(cod, data_str)] = list(valores)
 
+    # 3) Sobrescreve temperatura/vento/radiação com ERA5 oficial
     for (cod, data_str), valores in oficial.items():
         if data_str.startswith(f"{ano}-"):
-            registros[(cod, data_str)] = valores
+            registros[(cod, data_str)] = list(valores)
+
+    # 4) MERGE/INPE sempre tem prioridade máxima na coluna precipitation_sum!
+    for key in list(registros.keys()):
+        if key in chuva_merge:
+            registros[key][idx_chuva] = chuva_merge[key]
+        elif key in chuva_anterior and key in oficial and chuva_anterior[key] != "":
+            # Não deixa o ERA5 sobrescrever uma chuva que já estava calibrada com MERGE
+            registros[key][idx_chuva] = chuva_anterior[key]
 
     chaves_ordenadas = sorted(registros.keys(), key=lambda x: (x[0], x[1]))
 
@@ -221,10 +280,11 @@ def main():
     inicio_janela = hoje - timedelta(days=14)
     fim_oficial = hoje - timedelta(days=2)
     oficial = buscar_oficial_recente(municipios, inicio_janela, fim_oficial)
+    chuva_merge = buscar_merge_recente(municipios, inicio_janela, hoje)
 
     anos_para_atualizar = sorted({inicio_janela.year, hoje.year})
     for ano in anos_para_atualizar:
-        atualizar_arquivo_ano(ano, municipios_map, provisorio, oficial)
+        atualizar_arquivo_ano(ano, municipios_map, provisorio, oficial, chuva_merge)
 
 
 if __name__ == "__main__":

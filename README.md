@@ -1,9 +1,5 @@
 # 🌦️ ClimaTech Goiás
 
-[[https://img.shields.io/badge/Streamlit-Ao%20Vivo-FF4B4B?logo=streamlit&logoColor=white]](https://climatech-go.streamlit.app)
-[[https://img.shields.io/badge/GitHub%20Actions-6%20em%206h-2088FF?logo=github-actions&logoColor=white]](.github/workflows/atualizar_clima.yml)
-[[https://img.shields.io/badge/Status-Em%20desenvolvimento%20(Fase%20ML]-yellow)]()
-
 Pipeline completo de dados meteorológicos e painel interativo (otimizado para desktop e celular) cobrindo **todos os 246 municípios de Goiás** com série histórica diária de **2000 a 2026 (27 anos)** e atualização automática a cada **6 horas** na nuvem.
 
 🔗 **Acesse o painel ao vivo:** [climatech-go.streamlit.app](https://climatech-go.streamlit.app)

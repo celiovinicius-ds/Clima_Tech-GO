@@ -1,8 +1,7 @@
-name: Atualizar Clima Goiás (6 em 6h)
+name: Atualizar Clima Goiás (Tempo Agora 1h / Histórico 6h)
 
 on:
   schedule:
-    # 00:17, 06:17, 12:17 e 18:17 no horário de Brasília (UTC-3)
     - cron: "17 3,9,15,21 * * *"
   workflow_dispatch:
 
@@ -35,5 +34,5 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add dados/previsao_7dias.csv dados/historico/
-          git diff --cached --quiet || (git commit -m "🤖 Atualização automática (Open-Meteo + MERGE/INPE)" && git push)
+          git add dados/clima_atual.csv dados/previsao_7dias.csv dados/historico/
+          git diff --cached --quiet || (git commit -m "🤖 Atualização automática (Tempo Agora + Open-Meteo + MERGE)" && git push)

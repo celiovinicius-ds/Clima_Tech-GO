@@ -167,15 +167,33 @@ if len(cidades_no_ano) < len(municipios):
 info_cidade = municipios[municipios["nome"] == cidade_sel].iloc[0]
 df_cid = df_ano[df_ano["codigo_ibge"] == info_cidade["codigo_ibge"]].sort_values("data").copy()
 
+# Seleciona automaticamente a fonte de chuva com maior acumulado anual (INPE/MERGE vs Open-Meteo)
+chuva_merge_ano = df_cid["precipitation_sum"].sum()
+tem_om = "rain_sum" in df_cid.columns and df_cid["rain_sum"].notna().any()
+chuva_om_ano = df_cid["rain_sum"].sum() if tem_om else None
+
+if tem_om and chuva_om_ano > chuva_merge_ano:
+    fonte_chuva = "Open-Meteo"
+    df_cid["chuva_ativa"] = df_cid["rain_sum"].fillna(df_cid["precipitation_sum"])
+    sub_chuva = f"Fonte: Open-Meteo<br>INPE/MERGE: {chuva_merge_ano:.1f} mm"
+else:
+    fonte_chuva = "INPE/MERGE"
+    df_cid["chuva_ativa"] = df_cid["precipitation_sum"]
+    if tem_om:
+        sub_chuva = f"Fonte: INPE/MERGE<br>Open-Meteo: {chuva_om_ano:.1f} mm"
+    else:
+        sub_chuva = f"Total anual em {ano_sel}"
+
 st.title(f"📊 Painel Climático: {cidade_sel} ({ano_sel})")
-st.caption("Monitoramento meteorológico consolidado: precipitação calibrada via **MERGE (CPTEC/INPE)** e demais variáveis via **ERA5-Seamless (Open-Meteo)**.")
+st.caption(
+    "Monitoramento meteorológico consolidado: temperatura, vento e radiação via **ERA5-Seamless (Open-Meteo)** "
+    "e precipitação usando a fonte de maior acumulado anual (**CPTEC/INPE MERGE** ou **Open-Meteo**)."
+)
 
 row_max = df_cid.loc[df_cid["temperature_2m_max"].idxmax()]
 row_min = df_cid.loc[df_cid["temperature_2m_min"].idxmin()]
-chuva_total = df_cid["precipitation_sum"].sum()
-chuva_om = df_cid["rain_sum"].sum() if "rain_sum" in df_cid.columns else None
-sub_chuva = f"Fonte: INPE/MERGE<br>Open-Meteo: {chuva_om:.1f} mm" if chuva_om is not None else f"Total anual em {ano_sel}"
-row_chuva = df_cid.loc[df_cid["precipitation_sum"].idxmax()]
+chuva_total = df_cid["chuva_ativa"].sum()
+row_chuva = df_cid.loc[df_cid["chuva_ativa"].idxmax()]
 
 c1, c2, c3, c4 = st.columns(4)
 with c1:
@@ -216,7 +234,7 @@ with c4:
         f"""
         <div class="kpi-card kpi-purple">
           <div class="kpi-label">⛈️ Maior Chuva Diária</div>
-          <div class="kpi-value val-purple">{row_chuva['precipitation_sum']:.1f} mm</div>
+          <div class="kpi-value val-purple">{row_chuva['chuva_ativa']:.1f} mm</div>
           <div class="kpi-sub">Registrada em: {row_chuva['data'].strftime('%d/%m/%Y')}</div>
         </div>
         """,
@@ -260,11 +278,11 @@ with tab1:
 with tab2:
     fig_chuva = go.Figure()
     fig_chuva.add_trace(go.Bar(
-        x=df_cid["data"], y=df_cid["precipitation_sum"],
-        name="Chuva (mm)", marker_color="#06b6d4"
+        x=df_cid["data"], y=df_cid["chuva_ativa"],
+        name=f"Chuva ({fonte_chuva})", marker_color="#06b6d4"
     ))
     fig_chuva.update_layout(
-        title=f"Precipitação Diária em {cidade_sel} ({ano_sel})",
+        title=f"Precipitação Diária em {cidade_sel} ({ano_sel}) — {fonte_chuva}",
         template="plotly_dark",
         paper_bgcolor="#0e1117",
         plot_bgcolor="#0e1117",
@@ -336,7 +354,7 @@ df_mes = df_cid[df_cid["mes"] == mes_sel].copy()
 nome_mes = MESES_PT[mes_sel]
 
 st.markdown(
-    f'<div class="month-banner">🌧️ Total de Chuva em {nome_mes}: <strong>{df_mes["precipitation_sum"].sum():.1f} mm</strong></div>',
+    f'<div class="month-banner">🌧️ Total de Chuva em {nome_mes} ({fonte_chuva}): <strong>{df_mes["chuva_ativa"].sum():.1f} mm</strong></div>',
     unsafe_allow_html=True,
 )
 st.markdown(
@@ -350,7 +368,7 @@ st.markdown(
 
 tabela = df_mes[[
     "data", "temperature_2m_max", "temperature_2m_min",
-    "precipitation_sum", "temperature_2m_mean", "wind_speed_10m_max"
+    "chuva_ativa", "temperature_2m_mean", "wind_speed_10m_max"
 ]].copy()
 tabela["data"] = tabela["data"].dt.strftime("%d/%m/%Y")
 tabela.columns = ["Data", "Temp. Máx (°C)", "Temp. Mín (°C)", "Chuva (mm)", "Temp. Média (°C)", "Vento Máx (km/h)"]

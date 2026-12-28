@@ -168,11 +168,13 @@ info_cidade = municipios[municipios["nome"] == cidade_sel].iloc[0]
 df_cid = df_ano[df_ano["codigo_ibge"] == info_cidade["codigo_ibge"]].sort_values("data").copy()
 
 st.title(f"📊 Painel Climático: {cidade_sel} ({ano_sel})")
-st.caption("Monitoramento meteorológico consolidado a partir da base histórica e reanálise **ERA5-Seamless / Open-Meteo**.")
+st.caption("Monitoramento meteorológico consolidado: precipitação calibrada via **MERGE (CPTEC/INPE)** e demais variáveis via **ERA5-Seamless (Open-Meteo)**.")
 
 row_max = df_cid.loc[df_cid["temperature_2m_max"].idxmax()]
 row_min = df_cid.loc[df_cid["temperature_2m_min"].idxmin()]
 chuva_total = df_cid["precipitation_sum"].sum()
+chuva_om = df_cid["rain_sum"].sum() if "rain_sum" in df_cid.columns else None
+sub_chuva = f"Fonte: INPE/MERGE<br>Open-Meteo: {chuva_om:.1f} mm" if chuva_om is not None else f"Total anual em {ano_sel}"
 row_chuva = df_cid.loc[df_cid["precipitation_sum"].idxmax()]
 
 c1, c2, c3, c4 = st.columns(4)
@@ -204,7 +206,7 @@ with c3:
         <div class="kpi-card kpi-cyan">
           <div class="kpi-label">🌧️ Precipitação Acumulada</div>
           <div class="kpi-value val-cyan">{chuva_total:.1f} mm</div>
-          <div class="kpi-sub">Total anual em {ano_sel}</div>
+          <div class="kpi-sub">{sub_chuva}</div>
         </div>
         """,
         unsafe_allow_html=True,
